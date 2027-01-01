@@ -8,6 +8,7 @@ import { ReceiptsPage } from './admin/Receipts';
 import { StudentFile } from './admin/StudentFile';
 import { StudentsPage } from './admin/Students';
 import { TrusteesPage } from './admin/Trustees';
+import { EmailLink, LinkProblem } from './EmailLink';
 import { Login, SetNewPassword } from './Login';
 import { Button, Loading, PortalContext, navigateTo } from './ui';
 import type { Profile } from './types';
@@ -18,7 +19,7 @@ export default function PortalApp({ route }: { route: string }) {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState('');
-  const [linkError] = useState(() => authLinkError());
+  const [linkError, setLinkError] = useState(() => authLinkError());
   const [recovering, setRecovering] = useState(false);
 
   useEffect(() => {
@@ -42,7 +43,7 @@ export default function PortalApp({ route }: { route: string }) {
     load();
     const off = api.onAuthChange((event) => {
       if (event === 'PASSWORD_RECOVERY') setRecovering(true);
-      if (['SIGNED_IN', 'SIGNED_OUT', 'USER_UPDATED'].includes(event)) load();
+      if (['SIGNED_IN', 'SIGNED_OUT', 'USER_UPDATED', 'PASSWORD_RECOVERY'].includes(event)) load();
     });
     return () => {
       live = false;
@@ -65,6 +66,17 @@ export default function PortalApp({ route }: { route: string }) {
     </div>
   );
 
+  // The button in one of our emails: #/portal/confirm?token_hash=…&type=email|recovery
+  if (route.startsWith('/confirm')) {
+    const q = new URLSearchParams(route.split('?')[1] ?? '');
+    return (
+      <div className="portal">
+        <EmailLink key={q.get('token_hash')} api={api} tokenHash={q.get('token_hash') ?? ''} type={q.get('type') === 'recovery' ? 'recovery' : 'email'}
+          onDone={() => location.replace('#/portal')} />
+      </div>
+    );
+  }
+
   if (session === undefined) return <div className="portal">{banner}<Loading /></div>;
 
   if (recovering && session) {
@@ -75,11 +87,15 @@ export default function PortalApp({ route }: { route: string }) {
     );
   }
 
+  if (linkError && !session) {
+    return <div className="portal"><LinkProblem api={api} message={linkError} onSignIn={() => setLinkError('')} /></div>;
+  }
+
   if (!session || !profile) {
     return (
       <div className="portal">
         {banner}
-        <Login api={api} signedInWithoutProfile={!!session && !profile} startupError={error || linkError} />
+        <Login api={api} signedInWithoutProfile={!!session && !profile} startupError={error} />
       </div>
     );
   }

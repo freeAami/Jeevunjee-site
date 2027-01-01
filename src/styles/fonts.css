@@ -1,5 +1,5 @@
-/* Font files are loaded from Google Fonts in index.html (with preconnect). */
+/* Fonts are served from this site (imported in main.tsx), so text never waits on another company's server. */
 :root {
   --font-display: 'Instrument Serif', Georgia, serif;
-  --font-body: 'Inter', system-ui, sans-serif;
+  --font-body: 'Inter Variable', 'Inter', system-ui, sans-serif;
 }

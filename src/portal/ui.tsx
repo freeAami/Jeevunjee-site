@@ -199,7 +199,9 @@ export function useSaver(onDone: () => void) {
 // Student photo / initials
 // ---------------------------------------------------------------------------------------------------
 
-const urlCache = new Map<string, Promise<string>>();
+// Links to private files last 30 minutes, so a cached one is replaced well before that.
+const URL_FRESH_MS = 20 * 60_000;
+const urlCache = new Map<string, { at: number; url: Promise<string> }>();
 
 export function useFileUrl(bucket: string | null, path: string | null) {
   const { api } = usePortal();
@@ -207,9 +209,10 @@ export function useFileUrl(bucket: string | null, path: string | null) {
   useEffect(() => {
     if (!bucket || !path) return setUrl(null);
     const key = `${bucket}/${path}`;
-    if (!urlCache.has(key)) urlCache.set(key, api.fileUrl(bucket, path));
+    let hit = urlCache.get(key);
+    if (!hit || Date.now() - hit.at > URL_FRESH_MS) urlCache.set(key, (hit = { at: Date.now(), url: api.fileUrl(bucket, path) }));
     let live = true;
-    urlCache.get(key)!.then(
+    hit.url.then(
       (u) => live && setUrl(u),
       () => urlCache.delete(key),
     );

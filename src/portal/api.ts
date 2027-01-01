@@ -11,13 +11,20 @@ export type Session = { userId: string; email: string };
 
 type New<T> = Partial<T> & { id?: string };
 
+/** What the button in one of our emails is for. */
+export type EmailLinkType = 'email' | 'recovery';
+
 export interface PortalApi {
   mode: 'live' | 'demo';
   getSession(): Promise<Session | null>;
   onAuthChange(cb: (event: string) => void): () => void;
   signIn(email: string, password: string): Promise<void>;
-  /** 'check-email' when Supabase wants the email confirmed before the first sign-in. */
-  signUp(email: string, password: string, accessCode: string, fullName?: string): Promise<'signed-in' | 'check-email'>;
+  /** 'check-email' when the email must be confirmed before the first sign-in; 'exists' when it already has a login. */
+  signUp(email: string, password: string, accessCode: string, fullName?: string): Promise<'signed-in' | 'check-email' | 'exists'>;
+  /** Sends the confirmation link again to a login that hasn't been confirmed yet. */
+  resendConfirmation(email: string): Promise<void>;
+  /** Uses the one-time token from an email button: confirms the email, or signs in to choose a new password. */
+  useEmailLink(tokenHash: string, type: EmailLinkType): Promise<void>;
   /** Whether a trustee invite code is valid and unused, before asking for an email and password. */
   checkTrusteeCode(code: string): Promise<boolean>;
   signOut(): Promise<void>;
@@ -59,6 +66,8 @@ export interface PortalApi {
   removeUnusedUploads(): Promise<number>;
 }
 
+const LINK_SPENT = 'It has already been used or has expired. Each link works once. If you were confirming your email, it’s probably done: just sign in.';
+
 /** The plain-English message for an email link that came back with an error (e.g. already used or expired). */
 export function authLinkError(hash = location.hash): string {
   if (!isAuthCallbackHash(hash)) return '';
@@ -67,7 +76,7 @@ export function authLinkError(hash = location.hash): string {
   const desc = p.get('error_description') ?? '';
   if (!code && !desc) return '';
   if (code === 'otp_expired' || /expired|invalid/i.test(desc))
-    return 'That email link has already been used or has expired. Each link works once. If you were confirming your email, it’s probably done: just sign in. If you were resetting your password, ask for a new link.';
+    return LINK_SPENT;
   return friendlyError(new Error(desc || code));
 }
 
@@ -81,10 +90,14 @@ export function friendlyError(e: unknown): string {
   const msg = (e as { message?: string })?.message ?? String(e);
   if (/Database error saving new user|JVJ_SIGNUP_NOT_ALLOWED/i.test(msg))
     return 'That code doesn’t work with this email. It may have expired or already been used, or it was made for a different email address. Ask for a new code.';
+  if (/(link|token).*(expired|invalid)|otp_expired/i.test(msg)) return LINK_SPENT;
   if (/Invalid login credentials/i.test(msg)) return 'That email and password don’t match. Check them and try again.';
   if (/already registered|already been registered/i.test(msg)) return 'An account with this email already exists — sign in instead.';
   if (/Password should be at least/i.test(msg)) return 'Please choose a password of at least 8 characters.';
   if (/Email not confirmed/i.test(msg)) return 'Your login is made but your email isn’t confirmed yet. Open the confirmation link we emailed you (check spam too), then sign in.';
+  if (/email rate limit/i.test(msg)) return 'We’ve sent as many emails as we can for now. Please try again in an hour.';
+  if (/Error sending .*(email|mail)|not authorized.*email|email address .*not authorized/i.test(msg))
+    return 'We couldn’t send the email. Please tell a trustee, so they can check the site’s email settings.';
   if (/rate limit|For security purposes|only request this after/i.test(msg)) return 'Too many attempts — please wait a minute and try again.';
   if (/Failed to fetch|NetworkError|network/i.test(msg)) return 'Couldn’t reach the server. Check your internet connection and try again.';
   if (/JVJ_LINK_MISMATCH/i.test(msg)) return 'That document can only be attached to this student’s own payments.';
@@ -166,9 +179,20 @@ export function createLiveApi(): PortalApi {
           options: { emailRedirectTo: authReturnUrl(), data: { access_code: accessCode.trim(), ...(fullName?.trim() ? { full_name: fullName.trim() } : {}) } },
         });
         ensure(res);
-        // No session means email confirmation is switched on in Supabase: a link is on its way.
-        return res.data.session ? 'signed-in' : 'check-email';
+        if (res.data.session) return 'signed-in';
+        // For an email that already has a login, Supabase reports success but creates nothing and sends nothing. The
+        // only sign is an empty identities list. Without this check people wait for an email that never comes.
+        if (res.data.user?.identities?.length === 0) return 'exists';
+        return 'check-email';
       }),
+
+    resendConfirmation: (email) =>
+      withSb(async (c) => {
+        ensure(await c.auth.resend({ type: 'signup', email: email.trim(), options: { emailRedirectTo: authReturnUrl() } }));
+      }),
+
+    useEmailLink: (tokenHash, type) =>
+      withSb(async (c) => ensure(await c.auth.verifyOtp({ token_hash: tokenHash, type }))),
 
     checkTrusteeCode: (code) =>
       withSb(async (c) => check(await c.rpc('trustee_code_ok', { p_code: code })) as boolean),
@@ -244,8 +268,15 @@ export function createLiveApi(): PortalApi {
 
     setStudentPhoto: (studentId, file) =>
       withSb(async (c) => {
+        const old = check(await c.from('students').select('photo_bucket, photo_path').eq('id', studentId).single()) as Pick<Student, 'photo_bucket' | 'photo_path'>;
         const up = await uploadTo(c, studentId, file, true);
-        check(await c.from('students').update({ photo_bucket: 'files', photo_path: up.path }).eq('id', studentId));
+        const res = await c.from('students').update({ photo_bucket: 'files', photo_path: up.path }).eq('id', studentId);
+        if (res.error) {
+          await c.storage.from('files').remove([up.path]);
+          throw new Error(res.error.message);
+        }
+        // The replaced photo isn't listed anywhere, so don't leave it behind. (One from the application is a document: keep it.)
+        if (old.photo_bucket === 'files' && old.photo_path) await c.storage.from('files').remove([old.photo_path]);
       }),
 
     saveCourse: (course) =>

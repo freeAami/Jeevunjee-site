@@ -15,7 +15,16 @@ project started, what exists now, why it is built this way, what is unfinished, 
 > workflow has been removed, and `vercel.json` is kept only as a fallback. Wherever this file says "the Vercel URL",
 > read https://jeevunjee.com.
 
-> ⚠️ **Urgent, first thing:** the site on GitHub Pages already runs the new code, but the Supabase database may
+> **Update, Jan 2027:**
+> - **Emails.** Designed sign-in emails are in `supabase/email-templates/`. Their buttons open `#/portal/confirm`
+>   (`src/portal/EmailLink.tsx`), which uses the link only when the person presses the button. They need custom SMTP.
+>   Email confirmation is now **on** in the live project, so the "confirmation off" decision below is history.
+> - **Missed applications.** `mailer_applications` hands the hourly script any new application nobody was emailed about.
+>   It needs the current `apps-script/Code.gs` deployed and `MAILER_KEY` set (`apps-script/SETUP.md`, "Is it working?").
+> - **Pausing.** The free database paused twice (Oct, Nov 2026). `keepalive.yml` now runs four times a day, from `main`.
+> - **Fonts** are self-hosted, and the security policy no longer allows Google Fonts.
+
+> ⚠️ **Old note, done:** the site on GitHub Pages already runs the new code, but the Supabase database may
 > still have the old rules. Until the owner re-runs `supabase/schema.sql` (step 1 below), **sending an application
 > fails** (the site calls `submit_application` with a new third argument). Do step 1 before anything else.
 
@@ -86,7 +95,7 @@ project started, what exists now, why it is built this way, what is unfinished, 
   own rows (`my_student_id()`). The public can only call `submit_application` and upload into fresh folders.
 - **Sign-up trigger `handle_new_user`.** It refuses every sign-up unless one of these holds:
   - **Trustee:** a one-time trustee invite (`issue_trustee_invite(label)`, made on the portal's Trustees page or in the
-    SQL editor, valid 7 days, single use); the holder links their own email. Older route: a listed email **and** its
+    SQL editor, valid 48 hours, single use); the holder links their own email. Older route: a listed email **and** its
     one-time code (`issue_trustee_code(email)`).
   - **Student:** a one-time access code issued by a trustee (valid 14 days, single use).
 - **Main functions:**
@@ -238,7 +247,7 @@ npm run preview        # http://localhost:4173 — the built site against the LI
 # Database security tests (needs Postgres 16 binaries; uses a throwaway local cluster on port 54329)
 initdb -D /tmp/pg -U postgres -A trust
 pg_ctl -D /tmp/pg -o "-p 54329 -k /tmp -c listen_addresses=" -l /tmp/pg.log start
-PGHOST=/tmp python3 supabase/tests/run_security_tests.py      # expect 105 PASS, 0 failures
+PGHOST=/tmp python3 supabase/tests/run_security_tests.py      # expect 0 failures
 
 node apps-script/tests/run_tests.cjs                           # Apps Script with mocked Google services
 ```

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { APPLY_VIDEO, CONTACT_EMAIL, PRIVACY_APPROVED, family, pillars, steps } from '../content';
 import { useReveal } from '../hooks/useReveal';
+import { wantsVideo } from '../lib/media';
 import { HoverWords } from './HoverWords';
 
 export function Mission() {
@@ -147,13 +148,10 @@ export function Family() {
   );
 }
 
-/** Plays only while on screen, and not at all when the visitor has asked to save data. */
+/** Plays only while on screen, and not at all when the visitor has asked for less data or less motion. */
 function ApplyVideo() {
   const ref = useRef<HTMLVideoElement>(null);
-  const [enabled] = useState(() => {
-    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
-    return !conn?.saveData;
-  });
+  const [enabled] = useState(wantsVideo);
 
   useEffect(() => {
     const v = ref.current;
@@ -235,7 +233,7 @@ export function Footer() {
               {CONTACT_EMAIL ? (
                 <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
               ) : (
-                <span>Reply to your confirmation email</span>
+                <span>Already applied? Reply to any email we have sent you, and include your reference number</span>
               )}
               <span>Colombo, Sri Lanka</span>
             </div>

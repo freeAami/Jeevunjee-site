@@ -302,3 +302,19 @@
 .ptrustees li:first-child { border-top: none; }
 .ptrustees .main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
 .plogin-step { font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin: 0; }
+
+/* Something a trustee should look into, without being an error */
+.pwarn { background: var(--p-soon-bg); color: #4A3A10; border-radius: 10px; padding: 12px 14px; margin: 0; font-size: 14px; line-height: 1.5; }
+
+/* Email steps: check your email, confirm, link expired (matches supabase/email-templates) */
+.pmail { text-align: center; gap: 16px; padding: 36px 32px 32px; }
+.pmail-brand { font-family: var(--font-display); font-size: 24px; letter-spacing: -0.02em; color: var(--fg); text-decoration: none; padding-bottom: 18px; border-bottom: 1px solid var(--p-line); }
+.pmail-icon { width: 60px; height: 60px; border-radius: 50%; display: grid; place-items: center; margin: 10px auto 0; background: rgba(176, 141, 58, 0.12); color: var(--gold-deep); }
+.pmail-icon svg { width: 28px; height: 28px; }
+.pmail-icon.warn { background: var(--p-over-bg); color: var(--p-over); }
+.pmail .lede { font-size: 15px; line-height: 1.6; text-wrap: pretty; }
+.pmail .lede strong { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
+.pmail-note { margin: 0; font-size: 13px; color: var(--muted); }
+.pmail-again { display: flex; flex-direction: column; gap: 10px; text-align: left; border-top: 1px solid var(--p-line); padding-top: 18px; margin-top: 4px; }
+.pmail-again label { font-size: 13px; font-weight: 500; color: var(--fg-2); }
+.pmail-again input { border: 1px solid var(--border-2); border-radius: 10px; padding: 11px 12px; font: inherit; font-size: 16px; }

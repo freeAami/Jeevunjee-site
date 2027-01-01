@@ -22,10 +22,8 @@ It's free. There are no new accounts, logins or servers: it runs inside the Goog
 
 1. In the sheet: **Extensions → Apps Script**.
 2. Delete what's in the editor, then paste in the whole of [`Code.gs`](./Code.gs).
-3. At the top, set the email addresses to notify:
-   ```js
-   const ADMIN_EMAILS = ['first-admin@gmail.com', 'second-admin@gmail.com'];
-   ```
+3. Set who gets the emails: **Project Settings** (gear icon) → **Script properties → Add script property**. Name
+   `ADMIN_EMAILS`, value the addresses separated by commas. Save. (Kept here, they survive every future update.)
 4. Click **Save** (the disk icon).
 
 ## 3. Run setup once
@@ -78,6 +76,19 @@ Each email goes once. Replies go to the trustees.
 To stop payment reminders, set `SEND_PAYMENT_REMINDERS = false` at the top of the script. If the key ever leaks, run
 step 1 again and paste the new key: the old one stops working at once.
 
+The same hourly check also picks up any new application whose instant email didn't go out, so none can be missed.
+
+## Is it working?
+
+Open the web app's `/exec` address in a browser. It says:
+
+- **which version is live.** It should match `VERSION` at the top of [`Code.gs`](./Code.gs). If you see a different or
+  older message, the latest script was pasted but not deployed: see "If you change the script later";
+- **whether the email addresses, the key and the hourly check are set.** Each "no" points to the step above to redo.
+
+In the portal, **Applications** shows a yellow notice when an application arrived but no email went out about it. The
+application itself is safe there. Fix whatever the status page says "no" to, and the next hourly check sends the email.
+
 ## Day to day
 
 - New applications arrive as emails. Click **Open in the applications sheet**.
@@ -89,7 +100,8 @@ step 1 again and paste the new key: the old one stops working at once.
 
 ## If you change the script later
 
-Go to **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy**. This keeps the same URL,
+Paste the new [`Code.gs`](./Code.gs) over everything in the editor and **Save**. Pasting alone changes nothing on the
+website: go to **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy**. This keeps the same URL,
 so the website doesn't need changing.
 
 ## Limits

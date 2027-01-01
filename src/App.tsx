@@ -18,7 +18,10 @@ function useHashRoute() {
     : isAuthCallbackHash() ? '/' : null;
   const [route, setRoute] = useState(read);
   useEffect(() => {
-    const on = () => {
+    const on = (e: HashChangeEvent) => {
+      // Once Supabase has read an email link's tokens it empties the hash. That isn't a visit to the home page: stay in
+      // the portal, where the person has just been signed in.
+      if (!location.hash && isAuthCallbackHash(new URL(e.oldURL).hash)) return location.replace('#/portal');
       const next = read();
       setRoute((prev) => {
         // Coming back from the portal to the public site: start at the top.

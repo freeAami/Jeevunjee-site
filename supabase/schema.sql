@@ -193,6 +193,20 @@ create index if not exists instalments_due_idx on public.instalments (due_date) 
 create index if not exists payments_student_idx on public.payments (student_id);
 create index if not exists documents_student_idx on public.documents (student_id);
 create index if not exists notes_student_idx on public.notes (student_id);
+-- Every link between tables has an index, so deletes and look-ups stay quick as the trust grows.
+create index if not exists applications_student_idx on public.applications (student_id);
+create index if not exists students_application_idx on public.students (application_id);
+create index if not exists profiles_student_idx on public.profiles (student_id);
+create index if not exists courses_trust_idx on public.courses (trust_id);
+create index if not exists instalments_course_idx on public.instalments (course_id);
+create index if not exists payments_course_idx on public.payments (course_id);
+create index if not exists payments_instalment_idx on public.payments (instalment_id);
+create index if not exists payments_trust_idx on public.payments (trust_id);
+create index if not exists payments_recorded_by_idx on public.payments (recorded_by);
+create index if not exists documents_uploaded_by_idx on public.documents (uploaded_by);
+create index if not exists notes_author_idx on public.notes (author);
+create index if not exists trustee_invites_created_by_idx on public.trustee_invites (created_by);
+create index if not exists trustee_invites_used_by_idx on public.trustee_invites (used_by);
 
 -- ---------- emails sent by the Apps Script mailer (Nov 2026) --------------------------------------------
 -- The mailer proves itself with a long random key; only its hash is kept. Make one with set_mailer_key().
@@ -498,6 +512,14 @@ begin
   return v_ref;
 end $$;
 
+-- What the email notifier is given about an application. Internal: only the functions below use it.
+create or replace function public.application_mail(a public.applications) returns jsonb
+language sql immutable set search_path = public as $$
+  select jsonb_build_object('reference', a.reference, 'created_at', a.created_at, 'full_name', a.full_name,
+                            'email', a.email, 'phone', a.phone, 'answers', a.answers,
+                            'file_count', jsonb_array_length(a.files));
+$$;
+
 -- The trustees' email notifier (Apps Script) calls this with the reference and the applicant's token. It returns the
 -- application exactly once, within an hour of submission. Forged or repeated calls get nothing, so nobody can use
 -- the notifier to send mail or to read an application.
@@ -513,9 +535,7 @@ begin
      and created_at > now() - interval '1 hour'
   returning * into a;
   if not found then return null; end if;
-  return jsonb_build_object('reference', a.reference, 'created_at', a.created_at, 'full_name', a.full_name,
-                            'email', a.email, 'phone', a.phone, 'answers', a.answers,
-                            'file_count', jsonb_array_length(a.files));
+  return public.application_mail(a);
 end $$;
 
 -- Applicants may upload only into incoming/<fresh random folder>/<file>, at most 30 files per folder, never into
@@ -552,7 +572,6 @@ begin
     limit 1000;
 end $$;
 
--- Trustee turns an application into a student file: profile, course, payment plan and documents.
 -- The mailer's key. Run `select public.set_mailer_key();` in the SQL editor and paste the result into the Apps Script
 -- settings (MAILER_KEY). Running it again replaces the key, and the old one stops working.
 create or replace function public.set_mailer_key() returns text
@@ -564,6 +583,45 @@ begin
   insert into public.mailer_key (id, key_hash) values (1, encode(sha256(convert_to(v, 'UTF8')), 'hex'))
     on conflict (id) do update set key_hash = excluded.key_hash, created_at = now();
   return v;
+end $$;
+
+create or replace function public.mailer_key_ok(p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(p_key, '') ~ '^[0-9a-f]{64}$' and exists (
+    select 1 from public.mailer_key where key_hash = encode(sha256(convert_to(p_key, 'UTF8')), 'hex'));
+$$;
+
+-- Safety net for new applications. Normally the applicant's browser tells the notifier straight away (see
+-- claim_notification). If that never arrives (weak signal, closed tab, notifier down), the mailer picks the
+-- application up here on its hourly run, so no application can go unannounced. Each is handed over once; ones a trustee
+-- has already opened and moved on from "New" are skipped. Without the right key it gets nothing.
+create or replace function public.mailer_applications(p_key text, p_max int default 10) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v jsonb;
+begin
+  if not public.mailer_key_ok(p_key) then return null; end if;
+  with pick as (
+    select id from public.applications
+    where notified_at is null and status = 'new' and created_at < now() - interval '10 minutes'
+    order by created_at
+    limit greatest(0, least(coalesce(p_max, 10), 50))
+    for update skip locked
+  ), mark as (
+    update public.applications a set notified_at = now() from pick where a.id = pick.id returning a.*
+  )
+  select coalesce(jsonb_agg(public.application_mail(m::public.applications) order by m.created_at), '[]'::jsonb) into v from mark m;
+  return v;
+end $$;
+
+-- The mailer hands an application back when the trustees' email could not be sent, so the next run tries again and the
+-- portal shows it as not emailed yet.
+create or replace function public.mailer_release_application(p_key text, p_reference text) returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.mailer_key_ok(p_key) then return false; end if;
+  update public.applications set notified_at = null
+   where reference = p_reference and notified_at > now() - interval '1 day';
+  return found;
 end $$;
 
 -- The mailer calls this every hour with its key, and is handed each of these once:
@@ -580,10 +638,7 @@ declare
   v_ids uuid[];
   v_to jsonb;
 begin
-  if coalesce(p_key, '') !~ '^[0-9a-f]{64}$' or not exists (
-       select 1 from public.mailer_key where key_hash = encode(sha256(convert_to(p_key, 'UTF8')), 'hex')) then
-    return null;
-  end if;
+  if not public.mailer_key_ok(p_key) then return null; end if;
 
   with due as (
     select i.id, i.label, i.due_date, i.amount_lkr, i.funded_by, s.code, s.email,
@@ -626,6 +681,24 @@ begin
   return jsonb_build_object('reminders', v_rem, 'new_trustees', v_new, 'trustee_emails', v_to);
 end $$;
 
+-- People type amounts as they write them: "1,320,000", "Rs. 220 000/=". Anything that isn't clearly one number is null.
+create or replace function public.as_amount(t text) returns numeric
+language sql immutable set search_path = public as $$
+  select case when v ~ '^\d{1,11}(\.\d+)?$' then round(v::numeric, 2) end
+  from (select regexp_replace(regexp_replace(lower(coalesce(t, '')), '^\s*(rs\.?|lkr)|(/[=-]|lkr|rupees)?\s*$', '', 'g'),
+                              '[,\s]', '', 'g') as v) x;
+$$;
+
+-- A date, or null when the text isn't a real one.
+create or replace function public.as_date(t text) returns date
+language plpgsql immutable set search_path = public as $$
+begin
+  return case when coalesce(t, '') ~ '^\d{4}-\d{2}-\d{2}$' then t::date end;
+exception when others then return null;
+end $$;
+
+-- Trustee turns an application into a student file: profile, course, payment plan and documents. Answers that can't be
+-- read as a number or date never block this: the amount is left at 0 and a note says what the applicant wrote.
 create or replace function public.enrol_application(p_application uuid, p_trust uuid) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare
@@ -644,13 +717,13 @@ begin
   if not found then raise exception 'application not found'; end if;
   if a.student_id is not null then return a.student_id; end if;
   ans := a.answers;
-  v_currency := nullif(ans ->> 'foreignCurrency', '');
+  v_currency := case when ans ->> 'foreignCurrency' in ('GBP', 'USD', 'EUR', 'AUD') then ans ->> 'foreignCurrency' end;
   select value into photo from jsonb_array_elements(a.files) where value ->> 'field' = 'photo' limit 1;
 
   insert into public.students (full_name, date_of_birth, phone, whatsapp, email, city, school,
                                family_situation, ambition, photo_bucket, photo_path, application_id)
   values (a.full_name,
-          nullif(ans ->> 'dateOfBirth', '')::date,
+          public.as_date(ans ->> 'dateOfBirth'),
           a.phone, a.phone, a.email,
           nullif(ans ->> 'city', ''),
           nullif(ans ->> 'school', ''),
@@ -667,25 +740,30 @@ begin
           coalesce(nullif(ans ->> 'courseTitle', ''), 'Course'),
           nullif(ans ->> 'institution', ''),
           nullif(ans ->> 'awardingBody', ''),
-          case when coalesce(ans ->> 'startMonth', '') ~ '^\d{4}-\d{2}$' then (ans ->> 'startMonth' || '-01')::date end,
-          nullif(ans ->> 'durationYears', '')::numeric,
+          public.as_date(ans ->> 'startMonth' || '-01'),
+          case when public.as_amount(ans ->> 'durationYears') < 100 then public.as_amount(ans ->> 'durationYears') end,
           nullif(ans ->> 'paymentFrequency', ''),
-          coalesce(nullif(ans ->> 'totalFeeLkr', '')::numeric, 0),
-          coalesce(nullif(ans ->> 'totalFeeForeign', '')::numeric, 0),
+          coalesce(public.as_amount(ans ->> 'totalFeeLkr'), 0),
+          coalesce(public.as_amount(ans ->> 'totalFeeForeign'), 0),
           v_currency,
-          case when ans ->> 'institutionUndecided' = 'true' then 'They hadn’t chosen where to study when they applied.' end)
+          nullif(concat_ws(' · ',
+            case when ans ->> 'institutionUndecided' = 'true' then 'They hadn’t chosen where to study when they applied.' end,
+            case when coalesce(trim(ans ->> 'totalFeeLkr'), '') <> '' and public.as_amount(ans ->> 'totalFeeLkr') is null
+                 then 'Please check the fee: they wrote “' || left(ans ->> 'totalFeeLkr', 80) || '”.' end), ''))
   returning id into v_course;
 
   for r in select * from jsonb_array_elements(coalesce(ans -> 'plan', '[]'::jsonb)) loop
     insert into public.instalments (course_id, student_id, label, due_date, amount_lkr, amount_foreign, foreign_currency,
-                                    funded_by)
+                                    funded_by, notes)
     values (v_course, v_student,
             coalesce(nullif(r ->> 'label', ''), 'Instalment'),
-            case when coalesce(r ->> 'when', '') ~ '^\d{4}-\d{2}$' then (r ->> 'when' || '-01')::date end,
-            coalesce(nullif(r ->> 'amountLkr', '')::numeric, 0),
-            coalesce(nullif(r ->> 'amountForeign', '')::numeric, 0),
-            case when coalesce(nullif(r ->> 'amountForeign', '')::numeric, 0) > 0 then coalesce(v_currency, 'GBP') end,
-            case when r ->> 'payer' = 'self' then 'self' else 'trust' end);
+            public.as_date(r ->> 'when' || '-01'),
+            coalesce(public.as_amount(r ->> 'amountLkr'), 0),
+            coalesce(public.as_amount(r ->> 'amountForeign'), 0),
+            case when coalesce(public.as_amount(r ->> 'amountForeign'), 0) > 0 then coalesce(v_currency, 'GBP') end,
+            case when r ->> 'payer' = 'self' then 'self' else 'trust' end,
+            case when coalesce(trim(r ->> 'amountLkr'), '') <> '' and public.as_amount(r ->> 'amountLkr') is null
+                 then 'Please check the amount: they wrote “' || left(r ->> 'amountLkr', 80) || '”.' end);
   end loop;
 
   for f in select * from jsonb_array_elements(a.files) loop
@@ -811,41 +889,49 @@ drop policy if exists "admin reads" on public.trustee_invites;
 drop policy if exists "admin cancels unused" on public.trustee_invites;
 drop policy if exists "admin reads" on public.reminders_sent;
 
+-- "(select …)" around each check makes Postgres work it out once per query rather than once per row.
 -- trustees: everything
-create policy "admin all" on public.trusts       for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "admin all" on public.applications for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "admin all" on public.students     for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "admin all" on public.profiles     for select to authenticated using (public.is_admin());
-create policy "admin all" on public.courses      for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "admin all" on public.instalments  for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "admin all" on public.payments     for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "admin all" on public.documents    for all to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "admin all" on public.notes        for all to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy "admin all" on public.trusts       for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "admin all" on public.applications for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "admin all" on public.students     for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "admin all" on public.profiles     for select to authenticated using ((select public.is_admin()));
+create policy "admin all" on public.courses      for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "admin all" on public.instalments  for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "admin all" on public.payments     for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "admin all" on public.documents    for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "admin all" on public.notes        for all to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
 -- trustee invites: trustees see them and may cancel unused ones; codes are only made by issue_trustee_invite
-create policy "admin reads" on public.trustee_invites for select to authenticated using (public.is_admin());
-create policy "admin cancels unused" on public.trustee_invites for delete to authenticated using (public.is_admin() and used_at is null);
-create policy "admin reads" on public.reminders_sent for select to authenticated using (public.is_admin());
+create policy "admin reads" on public.trustee_invites for select to authenticated using ((select public.is_admin()));
+create policy "admin cancels unused" on public.trustee_invites for delete to authenticated using ((select public.is_admin()) and used_at is null);
+create policy "admin reads" on public.reminders_sent for select to authenticated using ((select public.is_admin()));
 
 -- everyone signed in: trust names and their own login record
 create policy "signed-in read" on public.trusts for select to authenticated using (true);
-create policy "read own profile" on public.profiles for select to authenticated using (id = auth.uid());
+create policy "read own profile" on public.profiles for select to authenticated using (id = (select auth.uid()));
 
 -- students: read-only access to their own file
-create policy "student reads own" on public.students    for select to authenticated using (id = public.my_student_id());
-create policy "student reads own" on public.courses     for select to authenticated using (student_id = public.my_student_id());
-create policy "student reads own" on public.instalments for select to authenticated using (student_id = public.my_student_id());
-create policy "student reads own" on public.payments    for select to authenticated using (student_id = public.my_student_id());
-create policy "student reads own" on public.documents   for select to authenticated using (student_id = public.my_student_id());
+create policy "student reads own" on public.students    for select to authenticated using (id = (select public.my_student_id()));
+create policy "student reads own" on public.courses     for select to authenticated using (student_id = (select public.my_student_id()));
+create policy "student reads own" on public.instalments for select to authenticated using (student_id = (select public.my_student_id()));
+create policy "student reads own" on public.payments    for select to authenticated using (student_id = (select public.my_student_id()));
+create policy "student reads own" on public.documents   for select to authenticated using (student_id = (select public.my_student_id()));
 
 -- students: may add invoices, results, receipts and certificates to their own file
 create policy "student uploads own" on public.documents for insert to authenticated with check (
-  student_id = public.my_student_id()
-  and uploaded_by = auth.uid()
+  student_id = (select public.my_student_id())
+  and uploaded_by = (select auth.uid())
   and uploaded_by_role = 'student'
   and bucket = 'files'
-  and path like 'students/' || public.my_student_id()::text || '/%'
+  and path like 'students/' || (select public.my_student_id())::text || '/%'
   and category in ('invoice', 'cheque', 'results', 'receipt', 'certificate', 'other')
 );
+
+-- Newer Supabase projects give the website no access to tables until it is granted. Row-level security above still
+-- decides which rows anyone sees.
+grant select on public.trusts to anon;
+grant select, insert, update, delete on public.trusts, public.applications, public.students, public.profiles, public.courses,
+  public.instalments, public.payments, public.documents, public.notes, public.trustee_invites, public.reminders_sent to authenticated;
+grant usage on sequence public.student_code_seq to authenticated;
 
 -- Who may call which function. Everything not listed is closed to the public.
 revoke execute on function public.enrol_application(uuid, uuid) from public, anon;
@@ -863,7 +949,13 @@ revoke execute on function public.issue_trustee_invite(text) from public, anon;
 grant execute on function public.issue_trustee_invite(text) to authenticated;
 grant execute on function public.trustee_code_ok(text) to anon, authenticated;
 revoke execute on function public.set_mailer_key() from public, anon, authenticated;
+revoke execute on function public.mailer_key_ok(text) from public, anon, authenticated;
+revoke execute on function public.application_mail(public.applications) from public, anon, authenticated;
+revoke execute on function public.as_amount(text) from public, anon, authenticated;
+revoke execute on function public.as_date(text) from public, anon, authenticated;
 grant execute on function public.mailer_digest(text, int) to anon, authenticated;
+grant execute on function public.mailer_applications(text, int) to anon, authenticated;
+grant execute on function public.mailer_release_application(text, text) to anon, authenticated;
 grant execute on function public.submit_application(jsonb, jsonb, text) to anon, authenticated;
 grant execute on function public.claim_notification(text, text) to anon, authenticated;
 grant execute on function public.application_upload_ok(text) to anon, authenticated;
@@ -899,28 +991,28 @@ create policy "jvj applicants upload" on storage.objects for insert to anon, aut
   with check (bucket_id = 'applications' and public.application_upload_ok(name));
 
 create policy "jvj admins delete application files" on storage.objects for delete to authenticated
-  using (bucket_id = 'applications' and public.is_admin());
+  using (bucket_id = 'applications' and (select public.is_admin()));
 
 create policy "jvj admins read" on storage.objects for select to authenticated
-  using (bucket_id in ('applications', 'files') and public.is_admin());
+  using (bucket_id in ('applications', 'files') and (select public.is_admin()));
 
 create policy "jvj admins manage files" on storage.objects for all to authenticated
-  using (bucket_id = 'files' and public.is_admin())
-  with check (bucket_id = 'files' and public.is_admin());
+  using (bucket_id = 'files' and (select public.is_admin()))
+  with check (bucket_id = 'files' and (select public.is_admin()));
 
 create policy "jvj students read own" on storage.objects for select to authenticated
   using (bucket_id = 'files'
          and (storage.foldername(name))[1] = 'students'
-         and (storage.foldername(name))[2] = public.my_student_id()::text);
+         and (storage.foldername(name))[2] = (select public.my_student_id())::text);
 
 create policy "jvj students upload own" on storage.objects for insert to authenticated
   with check (bucket_id = 'files'
               and (storage.foldername(name))[1] = 'students'
-              and (storage.foldername(name))[2] = public.my_student_id()::text);
+              and (storage.foldername(name))[2] = (select public.my_student_id())::text);
 
 -- A student can also open the files from their original application once it is part of their file.
 create policy "jvj students read own application files" on storage.objects for select to authenticated
   using (bucket_id = 'applications'
          and exists (select 1 from public.documents d
                      where d.bucket = 'applications' and d.path = storage.objects.name
-                       and d.student_id = public.my_student_id()));
+                       and d.student_id = (select public.my_student_id())));

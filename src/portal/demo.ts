@@ -1,5 +1,6 @@
 // Preview mode: the whole portal running on fictional sample data in this browser only.
 // Used until Supabase is connected, so the trustees can try it out. Nothing here is real.
+import { toNumber } from '../lib/application';
 import type { PortalApi, Session } from './api';
 import type {
   Application, Course, DocumentRec, Instalment, Note, Overview, Payment, Profile, Student, Trust, TrusteeInvite,
@@ -200,6 +201,12 @@ export function createDemoApi(): PortalApi {
     async signUp() {
       throw new Error('Creating accounts works once the portal is connected to Supabase.');
     },
+    async resendConfirmation() {
+      throw new Error('Confirmation emails work once the portal is connected to Supabase.');
+    },
+    async useEmailLink() {
+      throw new Error('Email links work once the portal is connected to Supabase.');
+    },
     async checkTrusteeCode() {
       throw new Error('Trustee codes work once the portal is connected to Supabase.');
     },
@@ -399,13 +406,13 @@ export function createDemoApi(): PortalApi {
       const c = await api.saveCourse({
         student_id: s.id, trust_id: trustId, title: ans.courseTitle || 'Course', institution: ans.institution || null,
         duration_years: Number(ans.durationYears) || null, payment_plan: ans.paymentFrequency || null,
-        total_fee_lkr: Number(ans.totalFeeLkr) || 0, total_fee_foreign: Number(ans.totalFeeForeign) || 0,
+        total_fee_lkr: toNumber(ans.totalFeeLkr), total_fee_foreign: toNumber(ans.totalFeeForeign),
         foreign_currency: (ans.foreignCurrency as Course['foreign_currency']) || null,
       });
       for (const r of ((a.answers.plan as Record<string, string>[]) ?? [])) {
         await api.saveInstalment({
           course_id: c.id, student_id: s.id, label: r.label || 'Instalment',
-          due_date: /^\d{4}-\d{2}$/.test(r.when) ? `${r.when}-01` : null, amount_lkr: Number(r.amountLkr) || 0,
+          due_date: /^\d{4}-\d{2}$/.test(r.when) ? `${r.when}-01` : null, amount_lkr: toNumber(r.amountLkr),
           amount_foreign: Number(r.amountForeign) || 0,
           foreign_currency: Number(r.amountForeign) ? ((ans.foreignCurrency as Course['foreign_currency']) || 'GBP') : null,
           funded_by: r.payer === 'self' ? 'self' : 'trust',

@@ -66,7 +66,11 @@ export const emptyAnswers = (): Answers => ({
 
 export const emptyFiles = (): Files => ({ photo: null, idFile: null, feeSchedule: null, incomeProof: null, edu: {} });
 
-export const toNumber = (s: string) => Number(String(s).replace(/,/g, '')) || 0;
+/** Reads an amount as people write it: "1,320,000", "Rs 220 000", "50,000/=". 0 when it isn't a number. */
+export const toNumber = (s: unknown) => {
+  const t = String(s ?? '').replace(/^\s*(rs\.?|lkr)|(\/[=-]|lkr|rupees)\s*$/gi, '').replace(/[,\s]/g, '');
+  return /^\d+(\.\d+)?$/.test(t) ? Number(t) : 0;
+};
 
 /** What the applicant is asking the trust for: total minus what the family covers, per currency. */
 export function requested(a: Answers) {
@@ -168,10 +172,14 @@ function uploadsFor(a: Answers, f: Files): Upload[] {
 /** Keep only education rows and plan rows that have something in them. */
 function tidy(raw: Answers): Answers {
   const a = withoutForeign(raw);
+  // "1,320,000" → "1320000", so every reader of the record sees the same number.
+  const amount = (s: string) => (toNumber(s) ? String(toNumber(s)) : s.trim());
   return {
     ...a,
+    totalFeeLkr: amount(a.totalFeeLkr),
+    selfFinancedLkr: amount(a.selfFinancedLkr),
     education: a.education.filter((e) => e.level || e.year || e.results || e.school),
-    plan: a.plan.filter((p) => p.label || p.amountLkr || p.when),
+    plan: a.plan.filter((p) => p.label || p.amountLkr || p.when).map((p) => ({ ...p, amountLkr: amount(p.amountLkr) })),
   };
 }
 
@@ -180,7 +188,7 @@ function tidy(raw: Answers): Answers {
  * trustees can read), then the answers. The trustees are then emailed through the Apps Script.
  */
 export async function submitApplication(raw: Answers, files: Files, honeypot = '', onProgress?: Progress): Promise<SubmitResult> {
-  const answers = { ...tidy(raw), signedOn: new Date().toISOString().slice(0, 10) };
+  const answers = { ...tidy(raw), signedOn: new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Colombo' }) };
   if (honeypot) return { reference: previewReference(), preview: false }; // bots get a fake success
 
   if (!supabaseConfigured) {

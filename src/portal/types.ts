@@ -159,6 +159,8 @@ export type Application = {
   review_notes: string | null;
   student_id: string | null;
   created_at: string;
+  /** When the trustees were emailed about it. Missing in preview mode. */
+  notified_at?: string | null;
 };
 
 /** Everything a trustee's overview needs (the trust is small enough to load at once). */

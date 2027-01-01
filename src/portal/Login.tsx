@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { friendlyError, type PortalApi } from './api';
+import { MailCard } from './EmailLink';
 
-type Mode = 'signin' | 'create' | 'forgot' | 'trustee';
+type Mode = 'signin' | 'create' | 'forgot' | 'trustee' | 'sent';
 
 export function Login({ api, signedInWithoutProfile, startupError }: { api: PortalApi; signedInWithoutProfile: boolean; startupError?: string }) {
   const [mode, setMode] = useState<Mode>('signin');
@@ -43,16 +44,38 @@ export function Login({ api, signedInWithoutProfile, startupError }: { api: Port
       else if (mode === 'create' || mode === 'trustee') {
         const result = await api.signUp(email, password, code, mode === 'trustee' ? name : undefined);
         if (result === 'check-email') {
+          setMode('sent');
+          setCodeOk(false);
+          setPassword('');
+          setConfirm('');
+        } else if (result === 'exists') {
+          // Nothing was created and the code is still unused: send them to sign in, with the email kept.
           setMode('signin');
           setCodeOk(false);
           setPassword('');
           setConfirm('');
-          setInfo(`Your login is made. We’ve emailed a confirmation link to ${email.trim()}. Open it (check spam too), then sign in here.`);
+          setError(`${email.trim()} already has a login, so a new one wasn’t made. Sign in with the password you chose before, or use “Forgot password?” to choose a new one.`);
         }
       } else {
+        if (!email.trim()) throw new Error('Enter your email first.');
         await api.sendPasswordReset(email);
         setInfo('If that email has an account, a link to choose a new password is on its way. Check spam too.');
       }
+    } catch (err) {
+      if (/Email not confirmed/i.test(String((err as Error)?.message))) setMode('sent');
+      else setError(friendlyError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resend = async () => {
+    setError('');
+    setInfo('');
+    setBusy(true);
+    try {
+      await api.resendConfirmation(email);
+      setInfo('Sent again. Use the newest email: older links stop working.');
     } catch (err) {
       setError(friendlyError(err));
     } finally {
@@ -84,6 +107,22 @@ export function Login({ api, signedInWithoutProfile, startupError }: { api: Port
     setInfo('');
     setCodeOk(false);
   };
+
+  if (mode === 'sent') {
+    return (
+      <MailCard icon="mail" title="Check your email">
+        <p className="lede">
+          Your login is made. We’ve sent a confirmation link to <strong>{email.trim()}</strong>. Open the email and press the
+          button in it to finish.
+        </p>
+        <p className="pmail-note">Nothing after a few minutes? Look in spam, or send it again.</p>
+        {error && <p className="perror" role="alert">{error}</p>}
+        {info && <p className="pinfo" role="status">{info}</p>}
+        <button type="button" className="pbtn ghost block" disabled={busy} onClick={resend}>{busy ? 'Sending…' : 'Send it again'}</button>
+        <div className="plogin-links"><button type="button" onClick={() => go('signin')}>Back to sign in</button></div>
+      </MailCard>
+    );
+  }
 
   return (
     <div className="plogin">

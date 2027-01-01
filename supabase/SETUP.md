@@ -41,7 +41,7 @@ Run this in a **new** SQL query (the text is just a label for who the code is fo
 select public.issue_trustee_invite('First trustee');
 ```
 
-It returns a one-time **trustee code** (valid 7 days). Whoever enters it links their own email as a trustee, so give
+It returns a one-time **trustee code** (valid 48 hours). Whoever enters it links their own email as a trustee, so give
 it privately (phone or WhatsApp, not a public group). If a code expires, run the line again for a new one.
 
 After that, trustees add the others from the portal: **Trustees → Invite a trustee** makes a code and a message to
@@ -49,9 +49,11 @@ send. The older email-bound route still works: `select public.issue_trustee_code
 
 ## 4. Two settings in Authentication
 
-1. **Authentication → Sign In / Providers → Email**: turn **off** “Confirm email”, then **Save**.
-   *(Every sign-up already needs a one-time code: trustees get theirs from step 3, students from a trustee.
-   Supabase's built-in email can't reach ordinary inboxes, so confirmation emails would never arrive.)*
+1. **Add an email sender and the designed emails:** follow [`email-templates/README.md`](./email-templates/README.md).
+   Supabase's built-in email only reaches the project's own team, so without this, students and trustees never get
+   their confirmation or password-reset emails. Then keep **Confirm email** turned **on**
+   (Authentication → Sign In / Providers → Email). Until a sender is set up, turn it **off**, or nobody outside the
+   team can finish signing up. (Every sign-up needs a one-time code either way.)
 2. **Authentication → URL Configuration**:
    - **Site URL:** `https://jeevunjee.com/`
    - **Redirect URLs → Add URL:** `https://jeevunjee.com/**`
@@ -104,13 +106,11 @@ user under **Authentication → Users**, then issue a fresh code for the real tr
 
 ## Good to know
 
-- **Password resets:** “Forgot password” sends an email, but Supabase's built-in email only reaches the project's
-  own team. To make resets work for everyone, add an email sender: **Authentication → Emails → SMTP Settings**. A
-  Gmail account with an [app password](https://support.google.com/accounts/answer/185833) works
-  (host `smtp.gmail.com`, port `465`).
-- **Free projects pause** after a week without visits. The site's GitHub Action **Keep Supabase awake** pings it
-  twice a week so this doesn't happen.
+- **Password resets** need the email sender from step 4 too.
+- **Free projects pause** after a week with little use, and then nobody can apply or sign in until someone presses
+  **Resume project** in Supabase. It happened in October and November 2026. The GitHub Action **Keep Supabase awake** now
+  queries it four times a day, which should be enough, but only the paid plan guarantees it never pauses.
 - **Backups:** Database → Backups. On the free plan, export important data now and then. *Table Editor → students
   → Export to CSV* gives you a spreadsheet.
-- **Testing the rules:** `tests/run_security_tests.py` runs 64 checks against a local Postgres to prove a student
+- **Testing the rules:** `tests/run_security_tests.py` runs over 200 checks against a local Postgres to prove a student
   can't see another student's file, the public can't read anything, and so on.

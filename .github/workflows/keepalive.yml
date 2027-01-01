@@ -1,9 +1,11 @@
 name: Keep Supabase awake
 
-# Free Supabase projects pause after a week with no activity. A tiny request twice a week prevents that.
+# Free Supabase projects pause after a week of low activity, and then nobody can apply or sign in. Supabase asks for "a few
+# user requests to the database each day": one request twice a week was not enough (paused Oct and Nov 2026).
+# GitHub emails whoever last changed this schedule when a run fails, so a failure here means: check the site now.
 on:
   schedule:
-    - cron: '17 5 * * 1,4'
+    - cron: '17 1,7,13,19 * * *'
   workflow_dispatch:
 
 permissions:
@@ -14,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Ping the database
+      - name: Query the database
         env:
           URL: ${{ vars.VITE_SUPABASE_URL }}
           KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
@@ -24,5 +26,11 @@ jobs:
             KEY=$(grep -E '^VITE_SUPABASE_ANON_KEY=' .env.production | cut -d= -f2-)
           fi
           if [ -z "$URL" ]; then echo "Supabase isn't connected yet — nothing to do."; exit 0; fi
-          curl -fsS "$URL/rest/v1/trusts?select=id&limit=1" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -o /dev/null
-          echo "Pinged $URL"
+          for i in 1 2 3; do
+            curl -fsS --retry 2 --retry-delay 10 "$URL/rest/v1/trusts?select=id&limit=1" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -o /dev/null || {
+              echo "::error::The database did not answer. Applications and sign-in are probably DOWN. Open supabase.com/dashboard and press Resume project."
+              exit 1
+            }
+            sleep 5
+          done
+          echo "The database is awake."

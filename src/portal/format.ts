@@ -32,7 +32,8 @@ export function fmtMixed(m: { lkr: number; foreign: Map<Currency, number> }) {
   return parts.join(' + ') || 'Rs 0';
 }
 
-export const today = () => new Date().toISOString().slice(0, 10);
+/** Today's date in Sri Lanka (YYYY-MM-DD), wherever the browser is, to match the reminder emails. */
+export const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Colombo' });
 
 export function fmtDate(d: string | null | undefined) {
   if (!d) return '—';

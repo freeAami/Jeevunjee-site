@@ -17,6 +17,10 @@ const statusOf = (s: ApplicationStatus) => STATUS.find((x) => x.value === s) ?? 
 const num = (v: unknown) => Number(String(v ?? '').replace(/,/g, '')) || 0;
 const str = (v: unknown) => (v == null ? '' : String(v));
 
+/** Still "New" and hours old, yet the trustees were never emailed: the email notifier isn't working. */
+const notEmailed = (a: Application) =>
+  a.notified_at === null && a.status === 'new' && Date.now() - new Date(a.created_at).getTime() > 2 * 3600_000;
+
 export function Applications() {
   const { api } = usePortal();
   const { data, error, loading, reload } = useAsync(() => api.loadApplications(), [api]);
@@ -25,6 +29,7 @@ export function Applications() {
   if (loading && !data) return <Loading />;
   if (error || !data) return <ErrorBox message={error ?? 'Could not load'} onRetry={reload} />;
   const rows = data.filter((a) => !filter || a.status === filter);
+  const silent = data.filter(notEmailed).length;
 
   return (
     <div className="ppage">
@@ -40,6 +45,12 @@ export function Applications() {
           </select>
         </div>
       </header>
+      {silent > 0 && (
+        <p className="pwarn" role="status">
+          {silent === 1 ? '1 new application is' : `${silent} new applications are`} here but no email went out about {silent === 1 ? 'it' : 'them'}.
+          {' '}Nothing is lost, but the email notifier needs checking: see “Is it working?” in the committee inbox setup guide.
+        </p>
+      )}
       {rows.length ? (
         <div className="ptable-wrap">
           <table className="ptable">
@@ -54,7 +65,7 @@ export function Applications() {
                     <td><a href={`#/portal/applications/${a.id}`}>{a.full_name}</a><small className="pnote">{a.reference}</small></td>
                     <td>{str(ans.courseTitle) || str(ans.course) || '—'}<small className="pnote">{ans.institutionUndecided === true ? 'Place not decided yet' : str(ans.institution)}</small></td>
                     <td className="num">{requestedText(ans)}</td>
-                    <td><Badge tone={st.tone}>{st.label}</Badge></td>
+                    <td><Badge tone={st.tone}>{st.label}</Badge>{notEmailed(a) && <small className="pnote">No email sent</small>}</td>
                   </tr>
                 );
               })}
@@ -272,7 +283,7 @@ function ApplicationAnswers({ app, onError }: { app: Application; onError: (m: s
   const education = (Array.isArray(ans.education) ? ans.education : []) as Record<string, string>[];
   const plan = (Array.isArray(ans.plan) ? ans.plan : []) as Record<string, string>[];
   const known = new Set(['fullName', 'dateOfBirth', 'phone', 'email', 'city', 'school', 'education', 'achievements', 'hasWork', 'workCompany', 'workRole', 'workSkills',
-    'ambition', 'goals', 'courseTitle', 'institution', 'awardingBody', 'durationYears', 'paymentFrequency', 'startMonth', 'totalFeeLkr', 'totalFeeForeign',
+    'ambition', 'goals', 'courseTitle', 'institution', 'institutionUndecided', 'awardingBody', 'durationYears', 'paymentFrequency', 'startMonth', 'totalFeeLkr', 'totalFeeForeign',
     'foreignCurrency', 'selfFinancedLkr', 'selfFinancedForeign', 'assistanceKind', 'plan', 'familySituation', 'signatureName', 'signedOn',
     'declTruthful', 'declWilling', 'declInterview', 'declPrivacy']);
   const extra = Object.entries(ans).filter(([k, v]) => !known.has(k) && v !== '' && v != null && typeof v !== 'object');

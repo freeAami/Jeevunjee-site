@@ -219,8 +219,33 @@ ok('later trustee joins', f"""insert into auth.users (email, raw_user_meta_data)
 d = json.loads(ok('mailer asks after the new trustee', f"select mailer_digest('{MK}')::text", role='anon') or 'null')
 check('the other trustees are told about the new one', [t['email'] for t in d['new_trustees']] == ['later@x.test']
       and {'trustee@x.test', 'owner@x.test', 'new.trustee@x.test'} <= set(d['trustee_emails']) and 'later@x.test' not in d['trustee_emails'], str(d))
+# --- applications whose instant email never went out -------------------------------------------------
+ok('an application arrives and its ping is lost', "insert into applications (reference, full_name, answers, created_at) values ('JVJ-T-LOST', 'Lost Ping', '{}', now() - interval '20 days')")
+ok('one has only just arrived', "insert into applications (reference, full_name, answers) values ('JVJ-T-FRESH', 'Fresh', '{}')")
+ok('one was already read', "insert into applications (reference, full_name, answers, status, created_at) values ('JVJ-T-READ', 'Read', '{}', 'reviewing', now() - interval '1 day')")
+equals('wrong key gets no applications', "select coalesce(mailer_applications(repeat('a', 64))::text, 'none')", 'none', role='anon')
+equals('no key gets no applications', "select coalesce(mailer_applications(null)::text, 'none')", 'none', role='anon')
+equals('a trustee without the key gets none either', "select coalesce(mailer_applications('x')::text, 'none')", 'none', role='authenticated', uid=A)
+equals('only the missed one is handed over', f"select string_agg(x ->> 'reference', ',') from jsonb_array_elements(mailer_applications('{MK}')) x", 'JVJ-T-LOST', role='anon')
+equals('and only once', f"select mailer_applications('{MK}')::text", '[]', role='anon')
+equals('releasing needs the key', "select mailer_release_application(repeat('a', 64), 'JVJ-T-LOST')", 'f', role='anon')
+equals('a failed email hands it back', f"select mailer_release_application('{MK}', 'JVJ-T-LOST')", 't', role='anon')
+equals('so the next run gets it again', f"select string_agg(x ->> 'full_name', ',') from jsonb_array_elements(mailer_applications('{MK}')) x", 'Lost Ping', role='anon')
+denied('the key check is not callable from the site', f"select mailer_key_ok('{MK}')", role='anon')
+ok('clear those applications', "delete from applications where reference like 'JVJ-T-%'")
 ok('owner replaces the mailer key', "select set_mailer_key()")
 equals('the old key stops working', f"select coalesce(mailer_digest('{MK}')::text, 'none')", 'none', role='anon')
+# --- amounts written the way people write them ------------------------------------------------------
+for wrote, want in [('1,320,000', '1320000.00'), ('Rs. 220 000/=', '220000.00'), ('LKR 50,000.50', '50000.50'), ('12 lakhs', '-'), ('400k', '-'), ('', '-'), ('99999999999999', '-')]:
+    equals(f'amount “{wrote}” reads as {want}', f"select coalesce(as_amount('{wrote}')::text, '-')", want)
+MESSY = ok('an application with commas and odd answers', '''insert into applications (reference, full_name, answers) values ('JVJ-E-1', 'Comma Person',
+  '{"fullName":"Comma Person","dateOfBirth":"2005-02-31","courseTitle":"BSc","durationYears":"3","startMonth":"2026-13","totalFeeLkr":"1,320,000","foreignCurrency":"XYZ",
+    "plan":[{"label":"Y1","when":"2026-09","amountLkr":"220,000"},{"label":"Y2","amountLkr":"about 4 lakhs"}]}') returning id''')
+S9 = ok('can be accepted', f"select enrol_application('{MESSY}', '{T}')", role='authenticated', uid=A)
+equals('the fee keeps its full amount', f"select total_fee_lkr || '|' || duration_years from courses where student_id = '{S9}'", '1320000.00|3.0')
+equals('a readable instalment is right, an unreadable one is 0 with a note', f"select string_agg(label || ':' || amount_lkr || ':' || coalesce(due_date::text, '-') || ':' || (notes is not null), ',' order by label) from instalments where student_id = '{S9}'", 'Y1:220000.00:2026-09-01:false,Y2:0.00:-:true')
+ok('remove that student', f"delete from students where id = '{S9}'")
+ok('and the application', f"delete from applications where id = '{MESSY}'")
 # --- flood guards ---------------------------------------------------------------
 ok('fill the hour with applications', "insert into applications (reference, full_name, answers) select 'JVJ-F-' || g, 'F', '{}' from generate_series(1, 14) g")
 s_, out_, err_ = psql(f"""select submit_application('{{"fullName":"X","email":"e","signatureName":"X"}}', '[]')""", role='anon')

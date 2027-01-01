@@ -12,6 +12,7 @@
  * Documents stay in the portal; nothing is saved to Drive. Daily email limits stop it ever using up the mail quota.
  *
  * Every hour (once setupMailer has been run) it also asks the database for
+ *   - any new application whose instant ping never arrived, so none can be missed;
  *   - payment reminders: each student is emailed a week before a payment is due, the day before, and if it is overdue;
  *   - new trustees: when someone joins as a trustee, the other trustees are emailed so nobody joins unnoticed.
  *
@@ -22,14 +23,17 @@
 // Settings — edit these.
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Who is told about each new application. Put Altaf's and Imran's addresses here. */
+/** Shown when you open the web-app address in a browser, so you can tell which version is live. */
+const VERSION = '2027-01-01';
+
+/**
+ * Who is told about each new application. Best set in Project Settings → Script properties: name ADMIN_EMAILS, value
+ * the addresses separated by commas. Then pasting a newer copy of this file never loses them. (Or type them here.)
+ */
 const ADMIN_EMAILS = ['admin-one@example.com', 'admin-two@example.com'];
 
 /** Send the applicant a short "we received it" email with their reference number (only if they gave an email). */
 const SEND_APPLICANT_CONFIRMATION = true;
-
-/** When an applicant replies to their confirmation email, it goes here. */
-const REPLY_TO = ADMIN_EMAILS.join(',');
 
 /** The trustee portal. Each email links straight to the application there. */
 const PORTAL_URL = 'https://jeevunjee.com/#/portal/applications';
@@ -64,6 +68,7 @@ const STATUSES = ['New', 'Reading', 'Asked a question', 'Approved', 'Not this ti
 /** Run this once from the editor (select "setup" → Run). It formats the sheet and asks for permissions. */
 function setup() {
   const sheet = getSheet_();
+  adminEmails_(); // stops here with a clear message if nobody would be told
   SpreadsheetApp.getActive().toast('Ready. Now deploy as a web app (see SETUP.md).', 'Jeevunjee', 8);
   return sheet.getName();
 }
@@ -81,33 +86,7 @@ function doPost(e) {
     // The database hands the application over once, and only to whoever holds its secret.
     const app = claim_(reference, token);
     if (!app) return json_({ ok: false });
-    const a = summary_(app);
-
-    let row;
-    const lock = LockService.getScriptLock();
-    if (!lock.tryLock(20000)) throw new Error('busy');
-    try {
-      const sheet = getSheet_();
-      sheet.appendRow([
-        new Date(app.created_at || Date.now()), reference, 'New', cell_(a.fullName), cell_(a.email), cell_(a.phone),
-        cell_(a.location), cell_(a.situation), cell_(a.institution), cell_(a.course), '', '', cell_(a.fundingFor),
-        cell_(a.amountNeeded), cell_(a.story), cell_(a.documents), '',
-      ]);
-      row = sheet.getLastRow();
-    } finally {
-      lock.releaseLock();
-    }
-
-    // The application is safely in the database and the sheet; an email hiccup must not fail anything.
-    try {
-      if (allow_('trustee', MAX_TRUSTEE_EMAILS_PER_DAY)) notifyAdmins_(reference, a, row);
-      else console.warn('trustee email limit reached for today; ' + reference + ' is in the sheet and the portal');
-    } catch (err) { console.error('admin email failed', err); }
-    try {
-      if (SEND_APPLICANT_CONFIRMATION && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.email) &&
-          allow_('applicant', MAX_APPLICANT_EMAILS_PER_DAY)) confirmApplicant_(reference, a);
-    } catch (err) { console.error('applicant email failed', err); }
-
+    record_(app);
     return json_({ ok: true });
   } catch (err) {
     console.error(err);
@@ -115,9 +94,95 @@ function doPost(e) {
   }
 }
 
-/** Visiting the web-app URL in a browser just confirms it is running. */
+/** Put an application in the sheet, then email the trustees and the applicant. */
+function record_(app) {
+  const reference = str_(app.reference);
+  const a = summary_(app);
+  let row = 0;
+  try {
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(20000)) throw new Error('busy');
+    try {
+      const sheet = getSheet_();
+      row = rowOf_(sheet, reference); // already there when an earlier email failed and this is the retry
+      if (!row) {
+        sheet.appendRow([
+          new Date(app.created_at || Date.now()), reference, 'New', cell_(a.fullName), cell_(a.email), cell_(a.phone),
+          cell_(a.location), cell_(a.situation), cell_(a.institution), cell_(a.course), '', '', cell_(a.fundingFor),
+          cell_(a.amountNeeded), cell_(a.story), cell_(a.documents), '',
+        ]);
+        row = sheet.getLastRow();
+      }
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (err) { console.error('sheet row failed', err); } // the email matters more than the row
+
+  // The application is safely in the database; an email hiccup must not fail anything.
+  let told = false;
+  try {
+    if (allow_('trustee', MAX_TRUSTEE_EMAILS_PER_DAY)) {
+      notifyAdmins_(reference, a, row);
+      told = true;
+    } else console.warn('trustee email limit reached for today; ' + reference + ' is in the portal');
+  } catch (err) { console.error('admin email failed', err); }
+  // Hand it back, so the hourly run tries again and the portal shows that nobody has been emailed yet.
+  if (!told && release_(reference)) return;
+
+  try {
+    if (SEND_APPLICANT_CONFIRMATION && isEmail_(a.email) && allow_('applicant', MAX_APPLICANT_EMAILS_PER_DAY)) {
+      confirmApplicant_(reference, a);
+    }
+  } catch (err) { console.error('applicant email failed', err); }
+}
+
+/** The sheet row that already holds this reference, or 0. */
+function rowOf_(sheet, reference) {
+  const last = sheet.getLastRow();
+  if (last < 2) return 0;
+  const refs = sheet.getRange(2, 2, last - 1, 1).getValues();
+  for (let i = 0; i < refs.length; i++) if (refs[i][0] === reference) return i + 2;
+  return 0;
+}
+
+/** Tell the database the trustees were not emailed about this one. False when the mailer key isn't set up. */
+function release_(reference) {
+  try {
+    const key = mailerKey_();
+    return key ? rpc_('mailer_release_application', { p_key: key, p_reference: reference }) === true : false;
+  } catch (err) {
+    console.error('could not hand back ' + reference, err);
+    return false;
+  }
+}
+
+/** Open the web-app address in a browser to check what is live and what is still to set up. Shows no addresses or keys. */
 function doGet() {
-  return ContentService.createTextOutput('Jeevunjee application inbox is running.');
+  const yes = function (fn) { try { return fn() ? 'yes' : 'NO'; } catch (err) { return 'NO'; } };
+  return ContentService.createTextOutput([
+    'Jeevunjee application inbox is running.',
+    'Version: ' + VERSION,
+    'Trustee email addresses set: ' + yes(function () { return adminEmails_(); }),
+    'Mailer key set: ' + yes(mailerKey_),
+    'Hourly check on: ' + yes(function () {
+      return ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'hourlyMail'; });
+    }),
+  ].join('\n'));
+}
+
+/** The trustees' addresses, comma-separated. Throws while only the example addresses are there. */
+function adminEmails_() {
+  const saved = PropertiesService.getScriptProperties().getProperty('ADMIN_EMAILS') || '';
+  const list = (saved ? saved.split(/[,;\s]+/) : ADMIN_EMAILS).filter(function (e) {
+    return isEmail_(e) && !/@example\.com$/i.test(e);
+  });
+  if (!list.length) throw new Error('Nobody would be emailed: add ADMIN_EMAILS in Project Settings → Script properties (see SETUP.md)');
+  return list.join(',');
+}
+
+function mailerKey_() {
+  const key = str_(PropertiesService.getScriptProperties().getProperty('MAILER_KEY'));
+  return /^[0-9a-f]{64}$/.test(key) ? key : '';
 }
 
 /**
@@ -132,13 +197,25 @@ function setupMailer() {
   hourlyMail();
 }
 
-/** Payment reminders for students and "a new trustee joined" emails. The database hands each one over once. */
+/**
+ * Missed applications, payment reminders for students and "a new trustee joined" emails. The database hands each one
+ * over once.
+ */
 function hourlyMail() {
-  const key = PropertiesService.getScriptProperties().getProperty('MAILER_KEY') || '';
-  if (!/^[0-9a-f]{64}$/.test(key)) {
+  const key = mailerKey_();
+  if (!key) {
     console.warn('MAILER_KEY is missing or wrong — see SETUP.md');
     return;
   }
+  // Applications first: these matter most, and a problem here must not stop the rest.
+  try {
+    const room = left_('trustee', MAX_TRUSTEE_EMAILS_PER_DAY);
+    const missed = room ? rpc_('mailer_applications', { p_key: key, p_max: Math.min(room, 10) }) : [];
+    (Array.isArray(missed) ? missed : []).forEach(function (app) {
+      try { record_(app); } catch (err) { console.error('missed application failed', err); }
+    });
+  } catch (err) { console.error('checking for missed applications failed', err); }
+
   const room = SEND_PAYMENT_REMINDERS ? left_('reminder', MAX_REMINDER_EMAILS_PER_DAY) : 0;
   const d = rpc_('mailer_digest', { p_key: key, p_max: room });
   if (!d) return;
@@ -174,18 +251,7 @@ function rpc_(name, args) {
 
 /** Ask the portal database for the application. Returns null for anything that isn't a fresh, real application. */
 function claim_(reference, token) {
-  const res = UrlFetchApp.fetch(SUPABASE_URL + '/rest/v1/rpc/claim_notification', {
-    method: 'post',
-    contentType: 'application/json',
-    headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY },
-    payload: JSON.stringify({ p_reference: reference, p_token: token }),
-    muteHttpExceptions: true,
-  });
-  if (res.getResponseCode() !== 200) {
-    console.error('claim_notification ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
-    return null;
-  }
-  const app = JSON.parse(res.getContentText() || 'null');
+  const app = rpc_('claim_notification', { p_reference: reference, p_token: token });
   return app && app.reference === reference ? app : null;
 }
 
@@ -282,8 +348,7 @@ function getSheet_() {
 
 function notifyAdmins_(reference, a, row) {
   const ss = SpreadsheetApp.getActive();
-  const sheet = getSheet_();
-  const rowUrl = ss.getUrl() + '#gid=' + sheet.getSheetId() + '&range=A' + row;
+  const rowUrl = row ? ss.getUrl() + '#gid=' + getSheet_().getSheetId() + '&range=A' + row : '';
   const line = function (label, value) {
     return value ? '<tr><td style="padding:6px 16px 6px 0;color:#6F6F6F;vertical-align:top;white-space:nowrap">' + label +
       '</td><td style="padding:6px 0;color:#111">' + esc_(value).replace(/\n/g, '<br>') + '</td></tr>' : '';
@@ -297,7 +362,7 @@ function notifyAdmins_(reference, a, row) {
     '<div style="font-family:Georgia,serif;font-size:26px;color:#111;margin-bottom:4px">New application — ' + esc_(a.fullName) + '</div>' +
     '<div style="font-family:Arial,sans-serif;font-size:13px;color:#6F6F6F;margin-bottom:20px">Reference ' + reference + '</div>' +
     '<div style="margin-bottom:20px">' + button(PORTAL_URL, 'Open in the trustee portal', true) +
-    button(rowUrl, 'Open in the sheet', false) + '</div>' +
+    (rowUrl ? button(rowUrl, 'Open in the sheet', false) : '') + '</div>' +
     '<table style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;border-collapse:collapse">' +
     line('Situation', a.situation) +
     line('Email', a.email) + line('Phone / WhatsApp', a.phone) + line('City / district', a.location) +
@@ -308,10 +373,10 @@ function notifyAdmins_(reference, a, row) {
     '<p style="font-family:Arial,sans-serif;font-size:12px;color:#948C7C;margin-top:24px">Documents are not attached to this email on purpose — they stay in the trustee portal.</p>';
 
   MailApp.sendEmail({
-    to: ADMIN_EMAILS.join(','),
+    to: adminEmails_(),
     subject: 'New scholarship application — ' + line_(a.fullName).slice(0, 80) + ' (' + reference + ')',
     htmlBody: html,
-    replyTo: str_(a.email) || REPLY_TO,
+    replyTo: isEmail_(a.email) ? str_(a.email) : adminEmails_(),
     name: 'Jeevunjee Scholarship',
   });
 }
@@ -322,7 +387,7 @@ function confirmApplicant_(reference, a) {
     to: str_(a.email),
     subject: 'We received your application — ' + reference,
     name: 'Jeevunjee Scholarship',
-    replyTo: REPLY_TO,
+    replyTo: adminEmails_(),
     htmlBody:
       '<div style="font-family:Georgia,serif;font-size:24px;color:#111;margin-bottom:16px">Thank you, ' + esc_(first) + '.</div>' +
       '<p style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6;color:#3A362D">Your application has come through. ' +
@@ -361,7 +426,7 @@ function remindStudent_(r) {
     to: str_(r.email),
     subject: subject.slice(0, 120),
     name: 'Jeevunjee Scholarship',
-    replyTo: REPLY_TO,
+    replyTo: adminEmails_(),
     htmlBody:
       '<div style="font-family:Georgia,serif;font-size:24px;color:#111;margin-bottom:16px">Hello ' + esc_(first) + ',</div>' +
       '<p style="' + P_ + '">' + lead + '</p>' +

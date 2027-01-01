@@ -69,12 +69,17 @@ function validate(scene: number, a: Answers, files: Files): FieldError {
   }
 }
 
+// Files can't be saved with the draft, but closing the application (Escape, or "Leave") shouldn't throw them away
+// while the page is still open.
+let keptFiles: Files | null = null;
+const countFiles = (f: Files) => [f.photo, f.idFile, f.feeSchedule, f.incomeProof, ...Object.values(f.edu)].filter(Boolean).length;
+
 export function Journey({ onClose }: { onClose: () => void }) {
   const [draft] = useState(() => loadDraft(TOTAL));
   const [answers, setAnswers] = useState<Answers>(draft?.answers ?? emptyAnswers);
   const [scene, setScene] = useState(draft?.scene ?? 1);
   const [resumed, setResumed] = useState(!!draft && hasAnswers(draft.answers));
-  const [files, setFiles] = useState<Files>(emptyFiles);
+  const [files, setFiles] = useState<Files>(() => keptFiles ?? emptyFiles());
   const [error, setError] = useState<FieldError>(null);
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState<{ done: number; total: number } | null>(null);
@@ -92,10 +97,22 @@ export function Journey({ onClose }: { onClose: () => void }) {
   }, [answers, scene, done]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    keptFiles = done ? null : files;
+  }, [files, done]);
+
+  // Closing the tab mid-send would lose the application.
+  useEffect(() => {
+    if (!sending) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [sending]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !sending) onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, sending]);
 
   // Move focus into each new screen: the first field on desktop, the question on touch.
   useEffect(() => {
@@ -451,7 +468,7 @@ export function Journey({ onClose }: { onClose: () => void }) {
         );
         break;
       case 10: {
-        const fileCount = [files.photo, files.idFile, files.feeSchedule, files.incomeProof, ...Object.values(files.edu)].filter(Boolean).length;
+        const fileCount = countFiles(files);
         prompt = 'Ready? Check, then sign.';
         sub = 'Tap any section to change it.';
         control = (
@@ -522,7 +539,7 @@ export function Journey({ onClose }: { onClose: () => void }) {
         {sub && <p className="scene-sub scene-rise-d2">{sub}</p>}
         {scene === 1 && resumed && (
           <p className="scene-sub scene-rise-d2">
-            Welcome back — your earlier answers are still here (photos and documents need adding again).{' '}
+            Welcome back — your earlier answers are still here{countFiles(files) ? '' : ' (photos and documents need adding again)'}.{' '}
             <button type="button" className="btn-text inline-link" onClick={startOver}>Start over</button>
           </p>
         )}
@@ -570,7 +587,7 @@ export function Journey({ onClose }: { onClose: () => void }) {
             </div>
           )}
         </div>
-        <button type="button" onClick={onClose} className="journey-leave">{done ? 'Close' : 'Leave · come back later'}</button>
+        <button type="button" onClick={onClose} className="journey-leave" disabled={!!sending}>{done ? 'Close' : 'Leave · come back later'}</button>
       </div>
 
       <div className="journey-stage" ref={stageRef}>{content}</div>
