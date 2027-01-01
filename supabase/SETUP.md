@@ -104,12 +104,25 @@ user under **Authentication → Users**, then issue a fresh code for the real tr
 - Every student has a **code** (S-001, S-002…) next to their name everywhere, so students with the same name are
   never mixed up.
 
+## Keep the database on
+
+An hourly job on Netlify (`netlify/functions/keep-database-on.mjs`) uses the database a little, so it isn't paused, and
+switches it back on if it ever is. Switching on needs a Supabase token, once:
+
+1. Supabase → your account → **Access Tokens** → make one that can reach only this project, with **Project settings: read
+   and write**. Choose the longest expiry, and put a reminder in your calendar to renew it.
+2. Netlify → **jeevunjee-trust-preview** → **Project configuration → Environment variables** → add
+   `SUPABASE_ACCESS_TOKEN` with that token, marked as secret. It is used from the next deploy.
+
+To check it: Netlify → **Logs → Functions → keep-database-on**. It says "The database is on." every hour. A paused
+database takes a few minutes to start again, so at worst the portal is away for about an hour. Only Supabase's paid plan
+guarantees it is never paused.
+
 ## Good to know
 
 - **Password resets** need the email sender from step 4 too.
 - **Free projects pause** after a week with little use, and then nobody can apply or sign in until someone presses
-  **Resume project** in Supabase. It happened in October and November 2026. The GitHub Action **Keep Supabase awake** now
-  queries it four times a day, which should be enough, but only the paid plan guarantees it never pauses.
+  **Resume project** in Supabase. It happened in October and November 2026. See "Keep the database on" below.
 - **Backups:** Database → Backups. On the free plan, export important data now and then. *Table Editor → students
   → Export to CSV* gives you a spreadsheet.
 - **Testing the rules:** `tests/run_security_tests.py` runs over 200 checks against a local Postgres to prove a student

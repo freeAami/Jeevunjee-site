@@ -21,7 +21,8 @@ project started, what exists now, why it is built this way, what is unfinished, 
 >   Email confirmation is now **on** in the live project, so the "confirmation off" decision below is history.
 > - **Missed applications.** `mailer_applications` hands the hourly script any new application nobody was emailed about.
 >   It needs the current `apps-script/Code.gs` deployed and `MAILER_KEY` set (`apps-script/SETUP.md`, "Is it working?").
-> - **Pausing.** The free database paused twice (Oct, Nov 2026). `keepalive.yml` now runs four times a day, from `main`.
+> - **Pausing.** The free database paused twice (Oct, Nov 2026). `netlify/functions/keep-database-on.mjs`
+>   runs hourly and can switch it back on (token: `supabase/SETUP.md`). `keepalive.yml` is a second check, from `main`.
 > - **Fonts** are self-hosted, and the security policy no longer allows Google Fonts.
 
 > ⚠️ **Old note, done:** the site on GitHub Pages already runs the new code, but the Supabase database may
